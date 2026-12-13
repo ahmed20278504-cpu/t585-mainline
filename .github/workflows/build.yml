@@ -1,19 +1,61 @@
-name: dtb
+name: boot
 on: workflow_dispatch
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-      - run: git clone --depth 1 -b gtaxlwifi/7.3 https://github.com/alessandro-fontana/linux-exynos7870 k
-      - run: tar -xf exynos7870-gtaxllte.tar && cp exynos7870-gtaxllte.dts k/arch/arm64/boot/dts/exynos/
-      - run: |
+      - name: tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang lld llvm lz4 device-tree-compiler flex bison bc libssl-dev libelf-dev cpio
+      - name: sources
+        run: |
+          G=https://github.com/alessandro-fontana
+          git clone --depth 1 -b gtaxlwifi/7.3 $G/linux-exynos7870 k
+          git clone --depth 1 -b lineage-24.0 $G/android_external_gtaxl-loader l
+          git clone --depth 1 -b lineage-24.0 $G/android_device_samsung_gtaxlwifi d
+          git clone --depth 1 https://github.com/dgibson/dtc t/external/dtc
+      - name: kernel
+        run: |
+          tar -xf exynos7870-gtaxllte.tar
+          cp exynos7870-gtaxllte.dts k/arch/arm64/boot/dts/exynos/
           cd k
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-          make defconfig
-          make exynos/exynos7870-gtaxllte.dtb
+          make gtaxlwifi_defconfig
+          ./scripts/config -e BLK_DEV_INITRD -e RD_GZIP -e FB -e FB_SIMPLE -e VT -e VT_CONSOLE -e FRAMEBUFFER_CONSOLE -e FRAMEBUFFER_CONSOLE_ROTATION -d DRM_SIMPLEDRM
+          make olddefconfig
+          make -j$(nproc) Image exynos/exynos7870-gtaxllte.dtb
+      - name: initramfs
+        run: |
+          cat > init.c <<'EOF'
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <sys/utsname.h>
+          int main(void) {
+            struct utsname u;
+            uname(&u);
+            for (;;) {
+              printf("\n*** T585 MAINLINE OK: Linux %s ***\n", u.release);
+              fflush(stdout);
+              sleep(5);
+            }
+          }
+          EOF
+          mkdir root
+          aarch64-linux-gnu-gcc -static -Os init.c -o root/init
+          (cd root && echo init | cpio -o -H newc | gzip) > ramdisk.gz
+      - name: boot image
+        run: |
+          sed -i 's/ -Werror / /' l/build.sh
+          CLANG_DIR=/usr bash l/build.sh loader.bin $PWD/t
+          dtc -I dts -O dtb -o stub.dtb d/bootimg/stub.dts
+          python3 d/bootimg/gtaxl_bootimg.py dtbh --dtb stub.dtb --output dt.img
+          echo "console=tty0 fbcon=rotate:1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=0 loglevel=7" > cmdline.txt
+          python3 d/bootimg/gtaxl_bootimg.py loader --loader loader.bin --kernel k/arch/arm64/boot/Image --dtb k/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dtb --ramdisk ramdisk.gz --cmdline cmdline.txt --dt dt.img --lz4 /usr/bin/lz4 --output boot.img
+          tar -cf t585-test-AP.tar boot.img
+          ls -l boot.img
       - uses: actions/upload-artifact@v4
         with:
-          name: dtb
-          path: k/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dtb
+          name: t585-boot
+          path: |
+            boot.img
+            t585-test-AP.tar
