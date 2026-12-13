@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
       - run: git clone --depth 1 -b gtaxlwifi/7.3 https://github.com/alessandro-fontana/linux-exynos7870 k
-      - run: cp exynos7870-gtaxllte.dts k/arch/arm64/boot/dts/exynos/
+      - run: tar -xf exynos7870-gtaxllte.tar && cp exynos7870-gtaxllte.dts k/arch/arm64/boot/dts/exynos/
       - run: |
           cd k
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
