@@ -45,6 +45,10 @@ jobs:
           (cd root && echo init | cpio -o -H newc | gzip) > ramdisk.gz
       - name: boot image
         run: |
+          sed -i 's/gpt_find("super", &first, &count) == -2/0/' l/loader.c
+          ! grep -q 'gpt_find("super"' l/loader.c
+          sed -i 's/^\tjump_to_kernel(KERNEL_ADDR, DTB_ADDR);/\tfor (int i = 0; i < 1200 * 150; i++) writel(0xff00ff00u, 0x67000000UL + i * 4UL);\n&/' l/loader.c
+          grep -q 0xff00ff00 l/loader.c
           sed -i 's/ -Werror / /' l/build.sh
           CLANG_DIR=/usr bash l/build.sh loader.bin $PWD/t
           dtc -I dts -O dtb -o stub.dtb d/bootimg/stub.dts
