@@ -21,27 +21,97 @@ jobs:
           cd k
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
           make gtaxlwifi_defconfig
-          ./scripts/config -e BLK_DEV_INITRD -e RD_GZIP -e FB -e FB_SIMPLE -e VT -e VT_CONSOLE -e FRAMEBUFFER_CONSOLE -e FRAMEBUFFER_CONSOLE_ROTATION -d DRM_SIMPLEDRM
+          ./scripts/config -e BLK_DEV_INITRD -e RD_GZIP -e FB -e FB_SIMPLE -e VT -e VT_CONSOLE -e FRAMEBUFFER_CONSOLE -e FRAMEBUFFER_CONSOLE_ROTATION -d DRM_SIMPLEDRM -e DEVTMPFS -e EXT4_FS -e F2FS_FS -e PSTORE -e PSTORE_CONSOLE -e PSTORE_RAM -e DEBUG_FS
           make olddefconfig
           make -j$(nproc) Image exynos/exynos7870-gtaxllte.dtb
       - name: initramfs
         run: |
           cat > init.c <<'EOF'
           #include <stdio.h>
+          #include <string.h>
           #include <unistd.h>
+          #include <dirent.h>
+          #include <sys/mount.h>
+          #include <sys/stat.h>
+          #include <sys/klog.h>
           #include <sys/utsname.h>
+          static FILE *out;
+          static char logbuf[1 << 20];
+          static void line(char *l) {
+            char *p = l;
+            while ((p = strstr(p, "serialno="))) for (p += 9; *p && *p != ' ' && *p != '\n'; p++) *p = 'x';
+            if (!strcasestr(l, "serial-number")) fputs(l, out);
+          }
+          static void dump(const char *path) {
+            char l[4096];
+            FILE *f = fopen(path, "r");
+            fprintf(out, "\n===== %s =====\n", path);
+            if (!f) { fputs("(missing)\n", out); return; }
+            while (fgets(l, sizeof l, f)) line(l);
+            fclose(f);
+          }
+          static void dumpdir(const char *dir, const char *file) {
+            char p[600];
+            struct dirent *e;
+            DIR *d = opendir(dir);
+            while (d && (e = readdir(d))) {
+              if (e->d_name[0] == '.') continue;
+              snprintf(p, sizeof p, "%s/%s%s", dir, e->d_name, file);
+              if (!access(p, R_OK)) dump(p);
+            }
+            if (d) closedir(d);
+          }
+          static int mount_cache(void) {
+            char p[300], l[200], dev[300];
+            for (int i = 1; i < 40; i++) {
+              snprintf(p, sizeof p, "/sys/class/block/mmcblk0p%d/uevent", i);
+              FILE *f = fopen(p, "r");
+              if (!f) continue;
+              int hit = 0;
+              while (fgets(l, sizeof l, f)) if (!strncasecmp(l, "PARTNAME=CACHE\n", 15)) hit = 1;
+              fclose(f);
+              if (!hit) continue;
+              snprintf(dev, sizeof dev, "/dev/mmcblk0p%d", i);
+              return mount(dev, "/cache", "ext4", 0, "") && mount(dev, "/cache", "f2fs", 0, "");
+            }
+            return 1;
+          }
           int main(void) {
             struct utsname u;
+            const char *result = "REPORT FAILED: cache not mounted";
+            mkdir("/proc", 0755); mkdir("/sys", 0755); mkdir("/dev", 0755); mkdir("/cache", 0755);
+            mount("proc", "/proc", "proc", 0, "");
+            mount("sysfs", "/sys", "sysfs", 0, "");
+            mount("devtmpfs", "/dev", "devtmpfs", 0, "");
+            mount("pstore", "/sys/fs/pstore", "pstore", 0, "");
+            mount("debugfs", "/sys/kernel/debug", "debugfs", 0, "");
             uname(&u);
-            for (;;) {
-              printf("\n*** T585 MAINLINE OK: Linux %s ***\n", u.release);
-              fflush(stdout);
-              sleep(5);
+            printf("\n*** T585 MAINLINE OK: %s - collecting report, wait 40s ***\n", u.release);
+            sleep(40);
+            if (!mount_cache() && (out = fopen("/cache/t585-report.txt", "w"))) {
+              fprintf(out, "T585 report: %s %s\n", u.release, u.version);
+              dump("/proc/cmdline");
+              dump("/proc/partitions");
+              dump("/proc/bus/input/devices");
+              dump("/proc/interrupts");
+              dump("/sys/kernel/debug/devices_deferred");
+              dumpdir("/sys/bus/i2c/devices", "/uevent");
+              dumpdir("/sys/fs/pstore", "");
+              fputs("\n===== dmesg =====\n", out);
+              int n = klogctl(3, logbuf, sizeof logbuf - 1);
+              if (n > 0) {
+                logbuf[n] = 0;
+                for (char *s = strtok(logbuf, "\n"); s; s = strtok(NULL, "\n")) { line(s); fputc('\n', out); }
+              }
+              fflush(out); fsync(fileno(out)); fclose(out);
+              umount("/cache"); sync();
+              result = "REPORT SAVED: /cache/t585-report.txt";
             }
+            for (;;) { printf("\n*** %s ***\n", result); sleep(10); }
           }
           EOF
           mkdir root
-          aarch64-linux-gnu-gcc -static -Os init.c -o root/init
+          aarch64-linux-gnu-gcc -D_GNU_SOURCE -static -Os init.c -o root/init
           (cd root && echo init | cpio -o -H newc | gzip) > ramdisk.gz
       - name: boot image
         run: |
@@ -55,8 +125,8 @@ jobs:
           static int stage;
           static void bar(int y, int h, unsigned int c)
           {
-          	for (int i = y * 1200; i < (y + h) * 1200; i++)
-          		writel(c, 0x67000000UL + i * 4UL);
+          \tfor (int i = y * 1200; i < (y + h) * 1200; i++)
+          \t\twritel(c, 0x67000000UL + i * 4UL);
           }
           static void __attribute__((noreturn)) fail("""
           s = s.replace("static void __attribute__((noreturn)) fail(", helpers, 1)
@@ -75,7 +145,7 @@ jobs:
           CLANG_DIR=/usr bash l/build.sh loader.bin $PWD/t
           dtc -I dts -O dtb -o stub.dtb d/bootimg/stub.dts
           python3 d/bootimg/gtaxl_bootimg.py dtbh --dtb stub.dtb --output dt.img
-          echo "console=tty0 fbcon=rotate:1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=0 loglevel=7" > cmdline.txt
+          echo "console=tty0 fbcon=rotate:1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=30 loglevel=7" > cmdline.txt
           python3 d/bootimg/gtaxl_bootimg.py loader --loader loader.bin --kernel k/arch/arm64/boot/Image --dtb k/arch/arm64/boot/dts/exynos/exynos7870-gtaxllte.dtb --ramdisk ramdisk.gz --cmdline cmdline.txt --dt dt.img --lz4 /usr/bin/lz4 --output boot.img
           tar -cf t585-test-AP.tar boot.img
           ls -l boot.img
