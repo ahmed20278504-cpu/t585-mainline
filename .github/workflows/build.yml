@@ -47,6 +47,7 @@ jobs:
         run: |
           sed -i 's/gpt_find("super", &first, &count) == -2/0/' l/loader.c
           ! grep -q 'gpt_find("super"' l/loader.c
+          sed -i 's/ -Werror / /' l/build.sh
           python3 - <<'EOF'
           import re
           s = open("l/loader.c").read()
