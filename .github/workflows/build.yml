@@ -47,9 +47,30 @@ jobs:
         run: |
           sed -i 's/gpt_find("super", &first, &count) == -2/0/' l/loader.c
           ! grep -q 'gpt_find("super"' l/loader.c
-          sed -i 's/^\tjump_to_kernel(KERNEL_ADDR, DTB_ADDR);/\tfor (int i = 0; i < 1200 * 150; i++) writel(0xff00ff00u, 0x67000000UL + i * 4UL);\n&/' l/loader.c
-          grep -q 0xff00ff00 l/loader.c
-          sed -i 's/ -Werror / /' l/build.sh
+          python3 - <<'EOF'
+          import re
+          s = open("l/loader.c").read()
+          helpers = """
+          static int stage;
+          static void bar(int y, int h, unsigned int c)
+          {
+          	for (int i = y * 1200; i < (y + h) * 1200; i++)
+          		writel(c, 0x67000000UL + i * 4UL);
+          }
+          static void __attribute__((noreturn)) fail("""
+          s = s.replace("static void __attribute__((noreturn)) fail(", helpers, 1)
+          s = s.replace("\tmmu_disable();\n\tif (p ?", "\tmmu_disable();\n\tfor (int k = 0; k < stage; k++)\n\t\tbar(500 + k * 150, 80, 0xffff0000u);\n\tfor (;;)\n\t\tasm volatile(\"wfi\");\n\tif (p ?", 1)
+          head, main = s.split("loader_main(const void *sboot_fdt)\n{", 1)
+          n = [0]
+          def tag(m):
+              n[0] += 1
+              return "{ stage = %d; fail(%s); }" % (n[0], m.group(1))
+          main = re.sub(r"\bfail\((p|NULL)\);", tag, main)
+          main = main.replace("\tasked_recovery =", "\tbar(200, 150, 0xffffffffu);\n\tasked_recovery =", 1)
+          main = main.replace("\tjump_to_kernel(KERNEL_ADDR, DTB_ADDR);", "\tbar(0, 150, 0xff00ff00u);\n\tfor (unsigned long t = ticks(); ticks() - t < 130000000UL;)\n\t\t;\n\tjump_to_kernel(KERNEL_ADDR, DTB_ADDR);", 1)
+          assert n[0] >= 5 and "0xff00ff00" in main and "0xffffffff" in main
+          open("l/loader.c", "w").write(head + "loader_main(const void *sboot_fdt)\n{" + main)
+          EOF
           CLANG_DIR=/usr bash l/build.sh loader.bin $PWD/t
           dtc -I dts -O dtb -o stub.dtb d/bootimg/stub.dts
           python3 d/bootimg/gtaxl_bootimg.py dtbh --dtb stub.dtb --output dt.img
